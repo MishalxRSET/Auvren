@@ -1368,9 +1368,10 @@ async def test_the_terminal_write_does_not_freeze_the_loop(env, monkeypatch):
         await ex.wait_for(second, timeout=20)
 
     assert store.get_run(second)["status"] == store.RunStatus.SUCCEEDED
-    # 0.4s of blocking would cost ~80 ticks. Anything above a couple of dozen
-    # means the loop kept turning through the write.
-    assert ticker.ticks > 30, (
+    # A loop blocked for the 0.4 s write gets 0-1 ticks; a free one ~80, but
+    # only ~26 on Windows, whose timer rounds a 5 ms sleep up to ~15.6 ms.
+    # Anything above 10 means the loop kept turning through the write.
+    assert ticker.ticks > 10, (
         f"the loop only got {ticker.ticks} turns during a 0.4s store write — "
         "it was blocked on the loop thread")
 
@@ -1393,7 +1394,7 @@ async def test_the_running_transition_does_not_freeze_the_loop(env, monkeypatch)
         await ex.wait_for(run_id, timeout=20)
 
     assert store.get_run(run_id)["status"] == store.RunStatus.SUCCEEDED
-    assert ticker.ticks > 30, (
+    assert ticker.ticks > 10, (
         f"the loop only got {ticker.ticks} turns during a 0.4s store write")
 
 
@@ -1420,7 +1421,7 @@ async def test_cancelling_does_not_freeze_the_loop(env, monkeypatch):
 
     slow = False
     assert store.get_run(run_id)["status"] == store.RunStatus.CANCELLED
-    assert ticker.ticks > 30, (
+    assert ticker.ticks > 10, (
         f"the loop only got {ticker.ticks} turns during cancel()")
 
 

@@ -749,6 +749,12 @@ def test_the_staged_dialogs_are_drained_after_the_turn(wired):
 
 
 class _Ticker:
+    """Counts event-loop turns during a blocking call. A loop the call
+    freezes gets 0-1 in 0.4 s. A free one gets ~80 where a 5 ms sleep is
+    5 ms, but only ~26 on Windows, whose timer rounds a short sleep up to
+    ~15.6 ms; hence MIN_TICKS, well clear of both."""
+    MIN_TICKS = 10
+
     def __init__(self):
         self.ticks = 0
         self._task = None
@@ -780,7 +786,7 @@ async def test_a_slow_ps_does_not_freeze_the_loop(monkeypatch):
     monkeypatch.setattr(dialog, "tty_for_pid", slow)
     async with _Ticker() as ticker:
         assert await dialog.answer(4242, "return") == dialog.NO_TTY
-    assert ticker.ticks > 30, (
+    assert ticker.ticks > _Ticker.MIN_TICKS, (
         f"the loop only got {ticker.ticks} turns while `ps` ran — the voice "
         "path shares this thread")
 
@@ -796,7 +802,7 @@ async def test_a_slow_pgrep_does_not_freeze_the_loop(monkeypatch):
     monkeypatch.setattr(dialog, "_terminal_is_running", slow)
     async with _Ticker() as ticker:
         assert await dialog.answer(4242, "return") == dialog.NOT_FOUND
-    assert ticker.ticks > 30, (
+    assert ticker.ticks > _Ticker.MIN_TICKS, (
         f"the loop only got {ticker.ticks} turns while `pgrep` ran")
 
 
