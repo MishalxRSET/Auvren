@@ -1,0 +1,80 @@
+# Run the suite on pushes to main and on pull requests.
+#
+# Not on every push: a branch with an open pull request then ran the whole
+# suite twice per commit (once as "push", once as "pull_request"), and
+# Windows minutes count double against a private repository's quota. A
+# branch without a pull request can still be run by hand (workflow_dispatch).
+# A newer commit on the same pull request cancels the run it supersedes.
+#
+# Auvren targets Windows, so the suite runs on Windows as well as on Ubuntu.
+# Every Win32 call is faked at a seam (winplat.py) and every subprocess
+# (piper, powershell, taskkill, wt, claude) is faked in tests, so both are
+# meaningful. Both jobs are required: the Windows one was allowed to fail
+# while Windows support was unproven, and has been green since the fixes its first
+# runs asked for. A test that only fits one OS is skipped there, by name and
+# with a reason, never left failing.
+#
+# The suite needs: Python 3.11+, Node for the frontend build that
+# tests/test_dashboard_page.py drives, and Playwright's Chromium for the same
+# test plus read_page / look_at_page. It does NOT need a voice, a Claude
+# login, or the network: `pytest.ini` deselects the browser-integration
+# tests, and everything else runs offline.
+
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Run it by hand from the Actions tab, without pushing anything.
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pytest:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Playwright Chromium
+        run: python -m playwright install chromium
+
+      - name: Frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Frontend typecheck
+        run: npx tsc --noEmit
+        working-directory: frontend
+
+      - name: Frontend build
+        run: npm run build
+        working-directory: frontend
+
+      - name: Test suite
+        env:
+          JARVIS_BRAIN_AUTOSTART: "0"
+        run: pytest -v -o faulthandler_timeout=300 -p no:cacheprovider

@@ -1,0 +1,8 @@
+# One set of bytes on every OS. Without this, Git for Windows checks text out
+# with CRLF, and the shipped templates (jarvis_home/) no longer match the
+# hashes Auvren recognises them by, so an install would never update them.
+* text=auto eol=lf
+*.onnx binary
+*.png binary
+*.ico binary
+*.mp4 binary

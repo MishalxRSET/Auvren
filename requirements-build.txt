@@ -1,0 +1,2 @@
+# Only to BUILD Auvren.exe (packaging/build.ps1); not needed to run it.
+pyinstaller>=6.10

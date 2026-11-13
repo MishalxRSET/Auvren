@@ -1,0 +1,109 @@
+# Build Auvren.exe and the installer on a real Windows machine.
+#
+# Run it by hand from the Actions tab ("build-exe" -> Run workflow). It packs
+# the app exactly as packaging/build.ps1 does on a laptop (Inno Setup 6 is
+# already on GitHub's Windows runners), checks that the packed program
+# starts and serves its page, and attaches the result to the run:
+#
+#   Auvren-Setup      the installer (Auvren-Setup.exe)
+#   Auvren-portable   the dist\Auvren folder — uploaded only when no
+#                     installer was made, as the fallback
+#
+# Both are kept for 7 days. A private repository's artifact storage is
+# small (2 GB on GitHub Pro); the installer alone is ~220 MB. The
+# old 90-day default with both uploads (~510 MB a build)
+# would fill it in four builds.
+#
+# "full" bundles on-device speech, the wake-word engine, the tray and PDF
+# reading; "lite" leaves them out for a much smaller download.
+
+name: build-exe
+
+on:
+  workflow_dispatch:
+    inputs:
+      flavour:
+        description: "full or lite"
+        default: "full"
+        type: choice
+        options: [full, lite]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build
+        shell: pwsh
+        run: |
+          if ("${{ inputs.flavour }}" -eq "lite") {
+            ./packaging/build.ps1 -Lite
+          } else {
+            ./packaging/build.ps1
+          }
+
+      - name: The packed app starts and serves its page
+        shell: pwsh
+        env:
+          AUVREN_HOME: ${{ runner.temp }}\auvren-home
+          JARVIS_BRAIN_AUTOSTART: "0"
+          AUVREN_SUMMON: "0"
+          AUVREN_TRAY: "0"
+          AUVREN_HOTKEY: "off"
+          WAKE_WORD: "off"
+          STT_ENGINE: "browser"
+          JARVIS_PORT: "8351"
+        run: |
+          $p = Start-Process -FilePath dist\Auvren\Auvren.exe -ArgumentList "--background" -PassThru
+          $ok = $false
+          foreach ($i in 1..60) {
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8351/; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+            Start-Sleep -Seconds 1
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Content "$env:AUVREN_HOME\data\logs\auvren.log" -ErrorAction SilentlyContinue | Select-Object -Last 40
+          Get-Content "$env:AUVREN_HOME\data\logs\auvren.out" -ErrorAction SilentlyContinue | Select-Object -Last 40
+          if (-not $ok) {
+            # Auvren.exe has no console, so a crash at start-up is silent.
+            # The console program runs the same code: start it the same way
+            # for a few seconds and show what it says.
+            $err = Join-Path $env:RUNNER_TEMP "cli-err.txt"
+            $out = Join-Path $env:RUNNER_TEMP "cli-out.txt"
+            $c = Start-Process -FilePath dist\Auvren\auvren-cli.exe -ArgumentList "--background" -PassThru -RedirectStandardError $err -RedirectStandardOutput $out
+            Start-Sleep -Seconds 20
+            Stop-Process -Id $c.Id -Force -ErrorAction SilentlyContinue
+            Get-Content $out, $err -ErrorAction SilentlyContinue | Select-Object -Last 60
+            throw "Auvren.exe did not serve its page"
+          }
+          & dist\Auvren\auvren-cli.exe --helper console-keys 1 hello
+          $code = $LASTEXITCODE
+          Write-Host "key helper exit code for a bad key: $code (2 = refused, as it should)"
+          if ($code -ne 2) { throw "the key helper did not refuse a bad key" }
+          # The refusal above is the expected result; without this the step
+          # would end with that helper's non-zero exit code and fail.
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Auvren-Setup
+          path: dist/Auvren-Setup.exe
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0     # the installer is already compressed
+
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('dist/Auvren-Setup.exe') == ''
+        with:
+          name: Auvren-portable
+          path: dist/Auvren
+          retention-days: 7
