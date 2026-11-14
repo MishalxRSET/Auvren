@@ -428,6 +428,11 @@ Auvren builds**. It is only this repository's own copies that are gone.
   Measured on an 8 GB laptop, a one-off process spent 1-12 s loading the
   voice for a few words. Piper prints a WAV's path before the file is
   closed, so `tts._whole_wav` waits for the RIFF size
+- `SPEECH_FIRST_CHUNK_MAX` (optional; 90 with Piper, 160 with Fish) — how
+  long a reply's first sentence may grow before speaking starts at a comma.
+  Each cut is one more synthesis call: cheap for Piper kept loaded, a round
+  trip for Fish. At ~23 characters/s from a CPU model, 90 starts a long
+  first sentence ~1.1-1.5 s sooner than 160 (`speech.SentenceSplitter`)
 - `FISH_API_KEY` (optional) — Fish Audio TTS, only with `TTS_ENGINE=fish`
 - `FISH_VOICE_ID` (optional) — Fish voice model ID
 - `USER_NAME` (optional) — Your name for Auvren to use

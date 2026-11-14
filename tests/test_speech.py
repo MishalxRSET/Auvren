@@ -1693,3 +1693,38 @@ async def test_an_emoji_or_stray_mark_is_never_sent_to_the_voice(h):
     await h.ack_until(lambda: only.done)
     assert h.synth_calls == ["Very good, sir."], "nothing speakable, nothing synthesized"
     assert only.done, "a reply with nothing to say still finishes"
+
+
+def test_a_long_first_sentence_starts_speaking_sooner_with_a_local_voice():
+    """The owner's slowest first sounds were 130-character first sentences:
+    under the 160 limit, so nothing was said until the full stop. With Piper
+    loaded (a chunk costs ~0.2 s) the server asks for 90."""
+    from speech import SpeechScheduler
+
+    async def nop(*a):
+        return None
+    reply = ("The capital of Australia is Canberra, sir, chosen as a compromise "
+             "between Sydney and Melbourne, which both wanted the honour.")
+
+    def first_cut(mx):
+        u = SpeechScheduler(nop, nop, first_chunk_max=mx)._new(1, "turn", True)
+        for i, ch in enumerate(reply):
+            if u.splitter.feed(ch):
+                return i + 1
+        return len(reply)
+    assert first_cut(160) > len(reply) - 5, "160: waits for the sentence's end"
+    assert first_cut(90) <= 92, "90: starts at the last comma once 90 characters are in"
+
+
+def test_the_server_picks_the_first_chunk_length_by_voice(monkeypatch):
+    import server
+    import tts
+    monkeypatch.delenv("SPEECH_FIRST_CHUNK_MAX", raising=False)
+    monkeypatch.setattr(tts, "engine", lambda: tts.ENGINE_PIPER)
+    assert server._first_chunk_max() == 90
+    monkeypatch.setattr(tts, "engine", lambda: tts.ENGINE_FISH)
+    assert server._first_chunk_max() == 160
+    monkeypatch.setenv("SPEECH_FIRST_CHUNK_MAX", "120")
+    assert server._first_chunk_max() == 120
+    monkeypatch.setenv("SPEECH_FIRST_CHUNK_MAX", "5")         # nonsense: ignored
+    assert server._first_chunk_max() == 160

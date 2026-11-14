@@ -1495,11 +1495,24 @@ def _active_project_names() -> list[str]:
     return sorted(names)[:MAX_BOOT_PROJECTS]
 
 
+def _first_chunk_max() -> int:
+    """How long a reply's first sentence may grow before speaking starts at
+    a comma. 90 with Piper, kept loaded, where one more chunk costs ~0.2 s:
+    on the owner's laptop (~23 characters a second from the model) a long
+    first sentence is ready ~1.1-1.5 s sooner than at 160. 160 with Fish,
+    where each chunk is a round trip. SPEECH_FIRST_CHUNK_MAX overrides."""
+    raw = (os.getenv("SPEECH_FIRST_CHUNK_MAX") or "").strip()
+    if raw.isdigit() and int(raw) >= 40:
+        return int(raw)
+    return 90 if tts.engine() == tts.ENGINE_PIPER else 160
+
+
 async def start_brain_and_speech() -> None:
     global brain_instance, speech, _tts_client
     _tts_client = httpx.AsyncClient(timeout=15.0)
     speech = SpeechScheduler(lambda t: _synth_for_speech(t), _voice_emit, prepare=strip_markdown_for_tts,
-                             transport_ready=lambda: bool(voice_clients))
+                             transport_ready=lambda: bool(voice_clients),
+                             first_chunk_max=_first_chunk_max())
     await speech.start()
     # ensure_layout() rather than ensure_brain_home(): the persona's
     # `@MEMORY.md` import needs the index to exist, and the memory tools
