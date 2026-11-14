@@ -10,6 +10,8 @@
     auvren-cli.exe --setup wakeword   check the "Hey Auvren" engine
     auvren-cli.exe --setup phone      find your Telegram id
     auvren-cli.exe --setup browser    install the browser read_page uses
+    auvren-cli.exe --quit             stop a running Auvren cleanly (the
+                                      installer runs this before an upgrade)
     auvren-cli.exe --helper NAME ...  internal: a helper program
 
 From source the same works as `python auvren_app.py ...`.
@@ -25,6 +27,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import app_paths
@@ -63,6 +66,34 @@ def _open_window() -> int:
     return 0 if result.get("success") else 1
 
 
+def _quit(timeout: float = 20.0) -> int:
+    """Ask a running Auvren to shut down cleanly, and wait until it has.
+
+    0: it was not running, or it has stopped. 1: it could not be asked, or
+    it is still up after `timeout` seconds (the installer then ends it).
+    """
+    if not _already_running():
+        return 0
+    import urllib.request
+    import data_paths
+    try:
+        token = data_paths.tool_token_path().read_text(encoding="utf-8").strip()
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{PORT}/api/quit", data=b"", method="POST",
+            headers={"Authorization": f"Bearer {token}"})
+        urllib.request.urlopen(request, timeout=5).read()
+    except (OSError, ValueError) as e:
+        print(f"could not ask Auvren to quit: {e}", file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _already_running():
+            return 0
+        time.sleep(0.25)
+    print(f"Auvren was still running after {timeout:.0f}s", file=sys.stderr)
+    return 1
+
+
 def _helper(name: str, rest: list[str]) -> int:
     if name == "console-keys":
         import console_keys
@@ -90,8 +121,12 @@ def _setup(what: str) -> int:
     if what == "voice":
         import winplat
         script = app_paths.bundle_dir() / "scripts" / "get_piper.ps1"
-        return subprocess.run([winplat.powershell_exe(), "-NoProfile", "-ExecutionPolicy",
+        code = subprocess.run([winplat.powershell_exe(), "-NoProfile", "-ExecutionPolicy",
                                "Bypass", "-File", str(script)]).returncode
+        if code != 0:
+            _hold_the_window(f"The voice was not installed (exit {code}). The reason "
+                             "is above; run `auvren-cli --setup voice` to try again.")
+        return code
     if what == "browser":
         from playwright._impl._driver import compute_driver_executable
         driver = compute_driver_executable()
@@ -99,6 +134,18 @@ def _setup(what: str) -> int:
         return subprocess.run([*argv, "install", "chromium"]).returncode
     print("usage: auvren-cli --setup speech|voice|wakeword|phone|browser", file=sys.stderr)
     return 2
+
+
+def _hold_the_window(message: str) -> None:
+    """Say why a setup step failed, and keep the console open to read it.
+    The installer runs `--setup voice` in a console of its own, which
+    otherwise closes the moment the step fails, error and all."""
+    print(f"\n{message}", file=sys.stderr)
+    try:
+        if sys.stdin is not None and sys.stdin.isatty():
+            input("Press Enter to close this window.")
+    except (EOFError, OSError):
+        pass
 
 
 def _load_env() -> None:
@@ -145,6 +192,8 @@ def main(argv: list[str]) -> int:
         return _helper(argv[1], argv[2:])
     if argv[:1] == ["--setup"] and len(argv) == 2:
         return _setup(argv[1])
+    if argv == ["--quit"]:
+        return _quit()
     background = "--background" in argv
     if _already_running():
         return 0 if background else _open_window()

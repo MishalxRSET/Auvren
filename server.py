@@ -86,6 +86,7 @@ import stream_parser
 import usage_scan
 import usage_store
 import web_auth
+from version import __version__
 from run_executor import RunExecutor
 import data_paths
 import dialog
@@ -2442,7 +2443,7 @@ async def lifespan(application: FastAPI):
 # tool, so it lives behind a debugging flag.
 _DEBUG_DOCS = os.getenv("JARVIS_DEBUG_DOCS", "").lower() in ("1", "true", "yes")
 
-app = FastAPI(title="Auvren Server", version="0.1.0", lifespan=lifespan,
+app = FastAPI(title="Auvren Server", version=__version__, lifespan=lifespan,
               docs_url="/docs" if _DEBUG_DOCS else None,
               redoc_url="/redoc" if _DEBUG_DOCS else None,
               openapi_url="/openapi.json" if _DEBUG_DOCS else None)
@@ -2466,7 +2467,7 @@ app.add_middleware(web_auth.OriginGuard)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "online", "name": "Auvren", "version": "0.1.0"}
+    return {"status": "online", "name": "Auvren", "version": __version__}
 
 
 @app.post("/api/tts-test")
@@ -8072,6 +8073,23 @@ async def api_save_preferences(body: PreferencesUpdate):
 # Control endpoints (restart)
 # ---------------------------------------------------------------------------
 
+@app.post("/api/quit")
+async def api_quit():
+    """Shut Auvren down cleanly — what the tray's Quit does. The installer
+    asks for this (`auvren-cli --quit`) before it replaces the files of a
+    running copy: without it an upgrade left the old Auvren running, and the
+    installer's own "Start Auvren now" then found it on the port and only
+    opened a window on the old version. Gated like every POST (web_auth):
+    Auvren's own page, or the tool token."""
+    log.info("quit requested")
+
+    async def _quit_soon():
+        await asyncio.sleep(0.3)          # let this response go out first
+        signal.raise_signal(signal.SIGINT)
+    _spawn(_quit_soon())
+    return {"status": "quitting"}
+
+
 @app.post("/api/restart")
 async def api_restart():
     """Restart the Auvren server."""
@@ -8180,7 +8198,7 @@ if __name__ == "__main__":
     ws_proto = "wss" if use_ssl else "ws"
 
     print()
-    print("  Auvren Server v0.1.0")
+    print(f"  Auvren Server v{__version__}")
     print(f"  WebSocket: {ws_proto}://{args.host}:{args.port}/ws/voice")
     print(f"  REST API:  {proto}://{args.host}:{args.port}/api/")
     print(f"  Dashboard: {proto}://{args.host}:{args.port}/dashboard")

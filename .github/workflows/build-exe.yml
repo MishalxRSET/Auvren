@@ -93,6 +93,68 @@ jobs:
           # would end with that helper's non-zero exit code and fail.
           exit 0
 
+      # The installer itself, the way a user meets it: install, start, then
+      # upgrade OVER THE RUNNING COPY (which used to leave the old version
+      # serving), then uninstall. Silent, so the voice download and "Start
+      # Auvren now" (both skipifsilent) do not run.
+      - name: Install, upgrade over a running Auvren, uninstall
+        shell: pwsh
+        env:
+          AUVREN_HOME: ${{ runner.temp }}\auvren-installed
+          JARVIS_BRAIN_AUTOSTART: "0"
+          AUVREN_SUMMON: "0"
+          AUVREN_TRAY: "0"
+          AUVREN_HOTKEY: "off"
+          WAKE_WORD: "off"
+          STT_ENGINE: "browser"
+          JARVIS_PORT: "8352"
+        run: |
+          $setup = Resolve-Path dist\Auvren-Setup.exe -ErrorAction SilentlyContinue
+          if (-not $setup) { Write-Host "No installer was built; nothing to test."; exit 0 }
+          $app = Join-Path $env:LOCALAPPDATA "Programs\Auvren"
+          $logs = Join-Path $env:AUVREN_HOME "data\logs\auvren.log"
+          $want = (python -c "import version; print(version.__version__)").Trim()
+          function Install([string]$log) {
+            $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 60; throw "setup exited $($p.ExitCode)" }
+          }
+          function Health {
+            try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8352/api/health -TimeoutSec 2).Content | ConvertFrom-Json } catch { $null }
+          }
+          function StartInstalled {
+            $p = Start-Process "$app\Auvren.exe" -ArgumentList "--background" -PassThru
+            foreach ($i in 1..60) { if (Health) { return $p }; Start-Sleep -Seconds 1 }
+            Get-Content $logs -Tail 40 -ErrorAction SilentlyContinue
+            throw "the installed Auvren did not come up"
+          }
+
+          Install (Join-Path $env:RUNNER_TEMP "setup-1.log")
+          $old = StartInstalled
+          Write-Host "Installed and running (pid $($old.Id)); upgrading over it."
+
+          Install (Join-Path $env:RUNNER_TEMP "setup-2.log")
+          if (Get-Process -Id $old.Id -ErrorAction SilentlyContinue) { throw "the old Auvren is still running after the upgrade" }
+          if (-not (Select-String -Path $logs -Pattern "quit requested" -Quiet)) {
+            Get-Content (Join-Path $env:RUNNER_TEMP "setup-2.log") -Tail 40
+            throw "the old Auvren was killed, not asked to quit"
+          }
+          Write-Host "The upgrade stopped the running Auvren cleanly."
+
+          $new = StartInstalled
+          $h = Health
+          if ($h.version -ne $want) { throw "after the upgrade Auvren reports $($h.version), expected $want" }
+          Write-Host "The upgraded Auvren is serving, version $($h.version)."
+
+          # The tray's "Start with Windows" writes this shortcut; uninstall must remove it.
+          $lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "Auvren.lnk"
+          Set-Content -Path $lnk -Value "stand-in" -Encoding ascii
+          Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          foreach ($i in 1..30) { if (-not (Test-Path "$app\Auvren.exe")) { break }; Start-Sleep -Seconds 1 }
+          if (Get-Process -Id $new.Id -ErrorAction SilentlyContinue) { throw "Auvren still running after uninstall" }
+          if (Test-Path "$app\Auvren.exe") { throw "uninstall left Auvren.exe behind" }
+          if (Test-Path $lnk) { throw "uninstall left the Start-with-Windows shortcut behind" }
+          Write-Host "Uninstalled: stopped, files and startup shortcut removed."
+
       - uses: actions/upload-artifact@v4
         with:
           name: Auvren-Setup
