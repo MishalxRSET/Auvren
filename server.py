@@ -2085,19 +2085,33 @@ _background: set[asyncio.Task] = set()
 _last_checks: list = []
 
 
-# Checks whose remedy is written for the BRAIN to offer ("only if the user
-# agrees"), not for a person to read off a settings panel.
-_NOT_FOR_THE_PANEL = frozenset({"cross_session_inbound"})
+# Not for the panel: `cross_session_inbound`'s remedy is written for the
+# BRAIN to offer ("only if the user agrees"); `anthropic_key_leftover` is
+# about a variable Auvren already strips from everything it starts.
+_NOT_FOR_THE_PANEL = frozenset({"cross_session_inbound", "anthropic_key_leftover"})
+# Claude Code, which the local brain does not need: it runs coding work.
+_CLAUDE_CHECKS = frozenset({"claude_cli", "claude_login"})
 
 
 def _setup_items(checks: list) -> list[dict]:
     """The checks a person can act on: every failure, and the warnings that
-    come with a remedy ("not macOS" has none, and is not news)."""
-    return [{"name": c.name, "status": c.status, "message": c.message, "remedy": c.remedy}
-            for c in checks
-            if c.name not in _NOT_FOR_THE_PANEL
-            and (c.status == preflight.STATUS_FAIL
-                 or (c.status == preflight.STATUS_WARN and c.remedy))]
+    come with a remedy ("not macOS" has none, and is not news). With the
+    local brain a missing Claude Code is a warning, not a blocker — it only
+    stops coding runs — so it never forces the panel open."""
+    local = local_brain.brain_engine() == local_brain.BRAIN_LOCAL
+    items = []
+    for c in checks:
+        if c.name in _NOT_FOR_THE_PANEL:
+            continue
+        if not (c.status == preflight.STATUS_FAIL
+                or (c.status == preflight.STATUS_WARN and c.remedy)):
+            continue
+        status, message = c.status, c.message
+        if local and c.name in _CLAUDE_CHECKS:
+            status = preflight.STATUS_WARN
+            message = f"{message} Only coding runs need Claude Code; the local brain does not."
+        items.append({"name": c.name, "status": status, "message": message, "remedy": c.remedy})
+    return items
 
 
 async def _run_preflight() -> None:

@@ -111,3 +111,25 @@ def test_check_again_re_runs_the_checks(env, monkeypatch):
     monkeypatch.setattr(server.preflight, "run_checks", all_well)
     assert c.get("/api/settings/status").json()["setup"] != [], "a plain read re-runs nothing"
     assert c.get("/api/settings/status?refresh=true").json()["setup"] == []
+
+
+def test_with_the_local_brain_a_missing_claude_code_does_not_block(env, monkeypatch):
+    """Claude Code only runs coding work when Ollama is the brain: listed,
+    so coding runs can be set up, but never forcing the panel open."""
+    _, server = env
+    monkeypatch.setattr(server.local_brain, "brain_engine", lambda: server.local_brain.BRAIN_LOCAL)
+    items = server._setup_items([_check("claude_cli", preflight.STATUS_FAIL, "install it"),
+                                 _check("voice", preflight.STATUS_FAIL, "install it")])
+    assert [(i["name"], i["status"]) for i in items] == [("claude_cli", "warn"), ("voice", "fail")]
+    assert "Only coding runs need Claude Code" in items[0]["message"]
+    monkeypatch.setattr(server.local_brain, "brain_engine", lambda: "claude")
+    assert server._setup_items([_check("claude_cli", preflight.STATUS_FAIL, "x")])[0]["status"] == "fail"
+
+
+def test_claude_code_is_installed_natively_not_through_npm(monkeypatch):
+    """npm puts `claude.cmd` on PATH, which Auvren refuses to launch on Windows."""
+    import asyncio
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    check = asyncio.run(preflight._check_claude_cli())
+    assert "npm" not in check.remedy and "claude.ai/install" in check.remedy

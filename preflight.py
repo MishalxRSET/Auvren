@@ -155,6 +155,14 @@ def _launchable(claude: str, name: str) -> tuple[list[str], Optional[Check]]:
                                 "(irm https://claude.ai/install.ps1 | iex), or "
                                 "set JARVIS_CLAUDE_PATH to claude.exe.")
 
+def _claude_install_command() -> str:
+    """The native installer. Not npm: on Windows npm installs `claude.cmd`,
+    which Auvren refuses to launch (winplat.claude_argv)."""
+    if winplat.IS_WINDOWS:
+        return "irm https://claude.ai/install.ps1 | iex (in PowerShell)"
+    return "curl -fsSL https://claude.ai/install.sh | bash"
+
+
 async def _check_claude_cli(timeout: float = DEFAULT_CHECK_TIMEOUT) -> Check:
     """`claude` is on PATH and is at least MIN_CLAUDE_VERSION."""
     claude = shutil.which("claude")
@@ -164,8 +172,8 @@ async def _check_claude_cli(timeout: float = DEFAULT_CHECK_TIMEOUT) -> Check:
             status=STATUS_FAIL,
             message="`claude` is not on PATH.",
             remedy=(
-                "Install Claude Code (npm install -g @anthropic-ai/claude-code, "
-                f"{MIN_CLAUDE_VERSION_STR} or newer) and make sure it's on PATH."
+                f"Install Claude Code ({MIN_CLAUDE_VERSION_STR} or newer) with its native "
+                f"installer: {_claude_install_command()}"
             ),
         )
 
@@ -196,7 +204,7 @@ async def _check_claude_cli(timeout: float = DEFAULT_CHECK_TIMEOUT) -> Check:
             name="claude_cli",
             status=STATUS_FAIL,
             message=f"claude {version_str} is older than the required {MIN_CLAUDE_VERSION_STR}.",
-            remedy="Update Claude Code: npm install -g @anthropic-ai/claude-code@latest",
+            remedy="Update Claude Code: run `claude update`.",
         )
 
     return Check(name="claude_cli", status=STATUS_OK, message=f"claude {version_str} on PATH.")

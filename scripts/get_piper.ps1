@@ -26,12 +26,25 @@ $ErrorActionPreference = "Stop"
 # mistaken for a finished one: the next run sees no file and starts again.
 # Writing straight to the final name left a truncated voice in place forever,
 # because a file that exists is skipped.
+#
+# Windows PowerShell 5.1 does NOT fail a download whose connection drops
+# part-way: Invoke-WebRequest writes what arrived and returns. So the size
+# is checked against the Content-Length the server announced (measured on
+# the Windows runner, tests/test_get_piper.py).
 function Save-Download([string]$Uri, [string]$Dest) {
     $part = "$Dest.part"
     if (Test-Path $part) { Remove-Item -Force $part }
-    Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $part
+    $response = Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $part -PassThru
     if (-not (Test-Path $part) -or (Get-Item $part).Length -eq 0) {
+        Remove-Item -Force $part -ErrorAction SilentlyContinue
         throw "The download of $Uri came back empty."
+    }
+    $expected = $response.Headers["Content-Length"]
+    if ($expected -is [array]) { $expected = $expected[0] }
+    $got = (Get-Item $part).Length
+    if ($expected -and ([int64]$expected -ne $got)) {
+        Remove-Item -Force $part -ErrorAction SilentlyContinue
+        throw "The download of $Uri was cut off ($got of $expected bytes). Run the setup again."
     }
     Move-Item -Force -Path $part -Destination $Dest
 }
