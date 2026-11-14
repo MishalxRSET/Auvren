@@ -73,3 +73,34 @@ def autostart_command() -> tuple[str, str, str]:
         return str(install_dir() / GUI_NAME), "--background", str(install_dir())
     pythonw = str(Path(sys.executable).with_name("pythonw.exe"))
     return pythonw, f'"{SOURCE_DIR / "server.py"}" --background', str(SOURCE_DIR)
+
+
+# How to set up an optional part, as the instruction a person can follow.
+# Packed, the source commands (`pip install ...`, `scripts\get_piper.ps1`)
+# point at things an installed Auvren does not have; auvren-cli does the
+# same job there. A Lite build has no on-device speech, wake-word engine or
+# PDF reading at all, which no command can add.
+_SOURCE_SETUP = {
+    "voice": r"Run: powershell -ExecutionPolicy Bypass -File scripts\get_piper.ps1",
+    "speech": "Run: pip install -r requirements-stt.txt, then python stt.py --setup",
+    "wakeword": "Run: pip install -r requirements-wakeword.txt, then python wakeword.py --setup",
+    "phone": "Run: python phone.py --setup",
+    "browser": "Run: python -m playwright install chromium",
+    "notes": "Run: pip install -r requirements-notes.txt",
+}
+_PACKED_NEEDS = {"speech": "faster_whisper", "wakeword": "openwakeword", "notes": "fitz"}
+
+
+def setup_hint(what: str) -> str:
+    """The one sentence that tells this install how to set up `what`."""
+    if not FROZEN:
+        return _SOURCE_SETUP[what]
+    module = _PACKED_NEEDS.get(what)
+    if module is not None:
+        import importlib.util
+        if importlib.util.find_spec(module) is None:
+            return ("This copy of Auvren is the Lite build, which leaves this out: "
+                    "install the full Auvren-Setup to get it.")
+        if what == "notes":
+            return "Reinstall Auvren: its PDF reader is missing."
+    return f'Run: "{install_dir() / CLI_NAME}" --setup {what}'

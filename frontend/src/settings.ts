@@ -9,6 +9,14 @@
 // Types
 // ---------------------------------------------------------------------------
 
+/** One readiness check that needs the user, with how to fix it. */
+interface SetupItem {
+  name: string;
+  status: string;          // "fail" or "warn"
+  message: string;
+  remedy: string | null;
+}
+
 interface StatusResponse {
   claude_code_installed: boolean;
   server_port: number;
@@ -18,6 +26,8 @@ interface StatusResponse {
   /** Whether the selected voice can speak. Absent from an older server. */
   voice_ready?: boolean;
   voice_problem?: string | null;
+  /** Readiness checks a person can act on. Absent from an older server. */
+  setup?: SetupItem[];
   env_keys_set: {
     fish_audio: boolean;
     fish_voice_id: boolean;
@@ -84,6 +94,13 @@ function buildPanelHTML(): string {
       </div>
 
       <div class="settings-body">
+
+        <!-- What still needs setting up (the startup readiness checks) -->
+        <section class="settings-section" id="section-setup" style="display:none">
+          <h3>Needs setup</h3>
+          <ul class="setup-list" id="setup-list"></ul>
+          <button class="settings-btn" id="btn-setup-recheck">Check again</button>
+        </section>
 
         <!-- API Keys -->
         <section class="settings-section" id="section-api-keys">
@@ -207,6 +224,8 @@ async function loadStatus() {
     setDotStatus("status-fish", status.env_keys_set.fish_audio ? "green"
       : status.tts_engine === "fish" ? "red" : "off");
 
+    renderSetup(status.setup ?? []);
+
     // System info
     const portEl = document.getElementById("sysinfo-port");
     if (portEl) portEl.textContent = String(status.server_port);
@@ -245,7 +264,45 @@ async function loadPreferences() {
   }
 }
 
+/** The readiness checks that need the user. Text only (textContent): a
+ *  check's message can carry a path or a model name typed into .env. */
+function renderSetup(items: SetupItem[]) {
+  const section = document.getElementById("section-setup");
+  const list = document.getElementById("setup-list");
+  if (!section || !list) return;
+  list.replaceChildren();
+  for (const item of items) {
+    const li = document.createElement("li");
+    li.className = `setup-item setup-${item.status === "fail" ? "fail" : "warn"}`;
+    const what = document.createElement("div");
+    what.className = "setup-message";
+    what.textContent = item.message;
+    li.appendChild(what);
+    if (item.remedy) {
+      const how = document.createElement("div");
+      how.className = "setup-remedy";
+      how.textContent = item.remedy;
+      li.appendChild(how);
+    }
+    list.appendChild(li);
+  }
+  section.style.display = items.length ? "" : "none";
+}
+
 function wireEvents() {
+  document.getElementById("btn-setup-recheck")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-setup-recheck") as HTMLButtonElement | null;
+    if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+    try {
+      const status = await apiGet<StatusResponse>("/api/settings/status?refresh=true");
+      renderSetup(status.setup ?? []);
+    } catch {
+      // Leave the list as it was; the next open re-reads it.
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Check again"; }
+    }
+  });
+
   // Close
   document.getElementById("settings-close")?.addEventListener("click", closeSettings);
   document.getElementById("settings-backdrop")?.addEventListener("click", closeSettings);
@@ -401,10 +458,21 @@ export function isSettingsOpen(): boolean {
 /**
  * Check if first-time setup is needed and auto-open.
  */
-export async function checkFirstTimeSetup(): Promise<boolean> {
+export async function checkFirstTimeSetup(retried = false): Promise<boolean> {
   try {
     const status = await apiGet<StatusResponse>("/api/settings/status");
-    if (needsVoiceSetup(status)) {
+    // The startup checks take a few seconds (each is time-boxed to 5 s). A
+    // page that loads first sees an empty list: look once more, later.
+    if (!retried && status.setup !== undefined && status.setup.length === 0
+        && status.uptime_seconds < 20) {
+      setTimeout(() => { void checkFirstTimeSetup(true); }, 6000);
+      return false;
+    }
+    // Something essential is missing (no voice, no Ollama, no model): open
+    // the panel, whose "Needs setup" list says what and how. Without this a
+    // first launch with nothing installed showed the orb and nothing else.
+    const blocking = (status.setup ?? []).some((i) => i.status === "fail");
+    if (needsVoiceSetup(status) || blocking) {
       openSettings();
       return true;
     }

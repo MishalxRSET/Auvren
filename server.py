@@ -2065,6 +2065,27 @@ async def _broadcast_session_event(event: dict) -> None:
 _background: set[asyncio.Task] = set()
 
 
+# The latest readiness checks, for the settings panel: spoken once at
+# startup, and otherwise only in the log — where a first-time user with no
+# voice installed would never see them.
+_last_checks: list = []
+
+
+# Checks whose remedy is written for the BRAIN to offer ("only if the user
+# agrees"), not for a person to read off a settings panel.
+_NOT_FOR_THE_PANEL = frozenset({"cross_session_inbound"})
+
+
+def _setup_items(checks: list) -> list[dict]:
+    """The checks a person can act on: every failure, and the warnings that
+    come with a remedy ("not macOS" has none, and is not news)."""
+    return [{"name": c.name, "status": c.status, "message": c.message, "remedy": c.remedy}
+            for c in checks
+            if c.name not in _NOT_FOR_THE_PANEL
+            and (c.status == preflight.STATUS_FAIL
+                 or (c.status == preflight.STATUS_WARN and c.remedy))]
+
+
 async def _run_preflight() -> None:
     """Run the first-run environment checks and say what is wrong.
 
@@ -2087,6 +2108,8 @@ async def _run_preflight() -> None:
     except Exception:
         log.warning("preflight checks could not run", exc_info=True)
         return
+    global _last_checks
+    _last_checks = list(checks)
 
     for c in checks:
         if c.ok:
@@ -7990,13 +8013,24 @@ async def api_test_fish(body: KeyTest):
         return {"valid": False, "error": str(e)[:200]}
 
 @app.get("/api/settings/status")
-async def api_settings_status():
+async def api_settings_status(refresh: bool = False):
     import shutil as _shutil
     _, env_dict = _read_env()
     claude_installed = _shutil.which("claude") is not None
+    if refresh:
+        # Re-checked on request (the panel's "Check again"), so a fix made
+        # while Auvren runs — Ollama started, a model pulled — shows at once.
+        global _last_checks
+        try:
+            _last_checks = list(await preflight.run_checks())
+        except Exception:
+            log.warning("preflight checks could not run", exc_info=True)
     return {
         "claude_code_installed": claude_installed,
-        "server_port": 8340,
+        "server_port": web_auth.api_port(),
+        # What still needs setting up, with how to fix each. Empty until the
+        # startup checks have run (a few seconds after launch).
+        "setup": _setup_items(_last_checks),
         "uptime_seconds": int(time.time() - _session_start),
         # Whether the selected voice can speak — what first-run setup keys on,
         # so a Piper install is not sent to a Fish key form it does not need.
