@@ -20,6 +20,21 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# Download to "<file>.part" and rename only once the download completed, so a
+# download that is cut off (network drop, laptop asleep, Ctrl+C) can never be
+# mistaken for a finished one: the next run sees no file and starts again.
+# Writing straight to the final name left a truncated voice in place forever,
+# because a file that exists is skipped.
+function Save-Download([string]$Uri, [string]$Dest) {
+    $part = "$Dest.part"
+    if (Test-Path $part) { Remove-Item -Force $part }
+    Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $part
+    if (-not (Test-Path $part) -or (Get-Item $part).Length -eq 0) {
+        throw "The download of $Uri came back empty."
+    }
+    Move-Item -Force -Path $part -Destination $Dest
+}
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is 10x slower with the bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -45,7 +60,7 @@ if (Test-Path $exe) {
     $zip = Join-Path $env:TEMP "piper_windows_amd64.zip"
     $unpack = Join-Path $env:TEMP ("piper-unpack-" + [guid]::NewGuid())
     Write-Host "Downloading Piper $PiperRelease ..."
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+    Save-Download $url $zip
     Expand-Archive -Path $zip -DestinationPath $unpack -Force
     $found = Get-ChildItem -Path $unpack -Recurse -Filter "piper.exe" | Select-Object -First 1
     if (-not $found) { throw "The Piper download did not contain piper.exe." }
@@ -66,7 +81,7 @@ foreach ($ext in @(".onnx", ".onnx.json")) {
     $dest = Join-Path $voices "$Voice$ext"
     if (Test-Path $dest) { continue }
     Write-Host "Downloading $Voice$ext ..."
-    Invoke-WebRequest -UseBasicParsing -Uri "$base$ext" -OutFile $dest
+    Save-Download "$base$ext" $dest
 }
 
 # --- prove it speaks ---------------------------------------------------------
