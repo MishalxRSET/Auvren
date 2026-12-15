@@ -158,7 +158,12 @@ try {
                 Select-Object -First 1
         if ($iscc) {
             Stage "Inno Setup installer" {
-                Exec { & $iscc packaging\auvren.iss }
+                # The version lives in version.py alone; the installer records it,
+                # and reads it back on an upgrade (see auvren.iss, StopAuvren).
+                $version = (& $py -c "import version; print(version.__version__)").Trim()
+                if ($LASTEXITCODE -ne 0 -or -not $version) { throw "could not read version.py" }
+                Write-Host "Auvren $version"
+                Exec { & $iscc "/DAppVersion=$version" packaging\auvren.iss }
             }
         } else {
             Write-Host "`nInno Setup 6 is not installed, so no installer was made (the dist\Auvren folder runs as it is)."

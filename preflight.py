@@ -23,6 +23,7 @@ per-call (the pattern `dialog.py` uses for `_osascript`).
 """
 from __future__ import annotations
 
+import app_paths
 import asyncio
 import hashlib
 import json
@@ -154,6 +155,14 @@ def _launchable(claude: str, name: str) -> tuple[list[str], Optional[Check]]:
                                 "(irm https://claude.ai/install.ps1 | iex), or "
                                 "set JARVIS_CLAUDE_PATH to claude.exe.")
 
+def _claude_install_command() -> str:
+    """The native installer. Not npm: on Windows npm installs `claude.cmd`,
+    which Auvren refuses to launch (winplat.claude_argv)."""
+    if winplat.IS_WINDOWS:
+        return "irm https://claude.ai/install.ps1 | iex (in PowerShell)"
+    return "curl -fsSL https://claude.ai/install.sh | bash"
+
+
 async def _check_claude_cli(timeout: float = DEFAULT_CHECK_TIMEOUT) -> Check:
     """`claude` is on PATH and is at least MIN_CLAUDE_VERSION."""
     claude = shutil.which("claude")
@@ -163,8 +172,8 @@ async def _check_claude_cli(timeout: float = DEFAULT_CHECK_TIMEOUT) -> Check:
             status=STATUS_FAIL,
             message="`claude` is not on PATH.",
             remedy=(
-                "Install Claude Code (npm install -g @anthropic-ai/claude-code, "
-                f"{MIN_CLAUDE_VERSION_STR} or newer) and make sure it's on PATH."
+                f"Install Claude Code ({MIN_CLAUDE_VERSION_STR} or newer) with its native "
+                f"installer: {_claude_install_command()}"
             ),
         )
 
@@ -195,7 +204,7 @@ async def _check_claude_cli(timeout: float = DEFAULT_CHECK_TIMEOUT) -> Check:
             name="claude_cli",
             status=STATUS_FAIL,
             message=f"claude {version_str} is older than the required {MIN_CLAUDE_VERSION_STR}.",
-            remedy="Update Claude Code: npm install -g @anthropic-ai/claude-code@latest",
+            remedy="Update Claude Code: run `claude update`.",
         )
 
     return Check(name="claude_cli", status=STATUS_OK, message=f"claude {version_str} on PATH.")
@@ -483,8 +492,8 @@ def _check_voice_sync() -> Check:
         remedy = ("Get a Fish Audio API key from fish.audio and set FISH_API_KEY "
                   "in .env, or remove TTS_ENGINE=fish to use Piper (free, offline).")
     else:
-        remedy = ("Run scripts\\get_piper.ps1 to install Piper and a voice, or set "
-                  "PIPER_PATH and PIPER_MODEL in .env.")
+        remedy = (app_paths.setup_hint("voice") + " to install Piper and a voice, or "
+                  "set PIPER_PATH and PIPER_MODEL in .env.")
     return Check(name="voice", status=STATUS_FAIL, message=problem, remedy=remedy)
 
 
@@ -533,7 +542,7 @@ def _check_speech_recognition_sync() -> Check:
                      message=f"Speech is recognised on this machine ({stt.model_name()}).")
     if chosen == "local":
         return Check(name="speech_recognition", status=STATUS_WARN, message=problem,
-                     remedy="pip install -r requirements-stt.txt, then python stt.py --setup")
+                     remedy=app_paths.setup_hint("speech"))
     return Check(name="speech_recognition", status=STATUS_OK,
                  message="Chrome's recogniser is listening (STT_ENGINE=browser, or on-device "
                          "recognition is not installed).")
@@ -558,8 +567,7 @@ def _check_wake_word_sync() -> Check:
                              "recognition (no trained wake-word model yet).")
     if problem:
         return Check(name="wake_word", status=STATUS_WARN, message=problem,
-                     remedy="pip install -r requirements-wakeword.txt, then "
-                            "python wakeword.py --setup")
+                     remedy=app_paths.setup_hint("wakeword"))
     return Check(name="wake_word", status=STATUS_OK,
                  message=f"The wake word is ready: \"{wakeword.spoken_phrase()}\".")
 
@@ -580,7 +588,7 @@ def _check_notes_sync() -> Check:
     has_pdf = any(next(d.rglob("*.pdf"), None) for d in dirs)
     if has_pdf and notes_index.pdf_problem():
         return Check(name="notes", status=STATUS_WARN, message=notes_index.pdf_problem(),
-                     remedy="pip install -r requirements-notes.txt")
+                     remedy=app_paths.setup_hint("notes"))
     return Check(name="notes", status=STATUS_OK, message=f"Reading notes from {len(dirs)} folder(s).")
 
 
@@ -593,7 +601,7 @@ def _check_phone_sync() -> Check:
     problem = phone.problem()
     if problem:
         return Check(name="phone", status=STATUS_WARN, message=f"Phone bridge off: {problem}.",
-                     remedy="python phone.py --setup")
+                     remedy=app_paths.setup_hint("phone"))
     return Check(name="phone", status=STATUS_OK,
                  message="Phone bridge on (Telegram). Messages to and from it pass "
                          "through Telegram's servers.")

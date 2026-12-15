@@ -86,6 +86,7 @@ import stream_parser
 import usage_scan
 import usage_store
 import web_auth
+from version import __version__
 from run_executor import RunExecutor
 import data_paths
 import dialog
@@ -1494,11 +1495,24 @@ def _active_project_names() -> list[str]:
     return sorted(names)[:MAX_BOOT_PROJECTS]
 
 
+def _first_chunk_max() -> int:
+    """How long a reply's first sentence may grow before speaking starts at
+    a comma. 90 with Piper, kept loaded, where one more chunk costs ~0.2 s:
+    on the owner's laptop (~23 characters a second from the model) a long
+    first sentence is ready ~1.1-1.5 s sooner than at 160. 160 with Fish,
+    where each chunk is a round trip. SPEECH_FIRST_CHUNK_MAX overrides."""
+    raw = (os.getenv("SPEECH_FIRST_CHUNK_MAX") or "").strip()
+    if raw.isdigit() and int(raw) >= 40:
+        return int(raw)
+    return 90 if tts.engine() == tts.ENGINE_PIPER else 160
+
+
 async def start_brain_and_speech() -> None:
     global brain_instance, speech, _tts_client
     _tts_client = httpx.AsyncClient(timeout=15.0)
     speech = SpeechScheduler(lambda t: _synth_for_speech(t), _voice_emit, prepare=strip_markdown_for_tts,
-                             transport_ready=lambda: bool(voice_clients))
+                             transport_ready=lambda: bool(voice_clients),
+                             first_chunk_max=_first_chunk_max())
     await speech.start()
     # ensure_layout() rather than ensure_brain_home(): the persona's
     # `@MEMORY.md` import needs the index to exist, and the memory tools
@@ -2065,6 +2079,41 @@ async def _broadcast_session_event(event: dict) -> None:
 _background: set[asyncio.Task] = set()
 
 
+# The latest readiness checks, for the settings panel: spoken once at
+# startup, and otherwise only in the log — where a first-time user with no
+# voice installed would never see them.
+_last_checks: list = []
+
+
+# Not for the panel: `cross_session_inbound`'s remedy is written for the
+# BRAIN to offer ("only if the user agrees"); `anthropic_key_leftover` is
+# about a variable Auvren already strips from everything it starts.
+_NOT_FOR_THE_PANEL = frozenset({"cross_session_inbound", "anthropic_key_leftover"})
+# Claude Code, which the local brain does not need: it runs coding work.
+_CLAUDE_CHECKS = frozenset({"claude_cli", "claude_login"})
+
+
+def _setup_items(checks: list) -> list[dict]:
+    """The checks a person can act on: every failure, and the warnings that
+    come with a remedy ("not macOS" has none, and is not news). With the
+    local brain a missing Claude Code is a warning, not a blocker — it only
+    stops coding runs — so it never forces the panel open."""
+    local = local_brain.brain_engine() == local_brain.BRAIN_LOCAL
+    items = []
+    for c in checks:
+        if c.name in _NOT_FOR_THE_PANEL:
+            continue
+        if not (c.status == preflight.STATUS_FAIL
+                or (c.status == preflight.STATUS_WARN and c.remedy)):
+            continue
+        status, message = c.status, c.message
+        if local and c.name in _CLAUDE_CHECKS:
+            status = preflight.STATUS_WARN
+            message = f"{message} Only coding runs need Claude Code; the local brain does not."
+        items.append({"name": c.name, "status": status, "message": message, "remedy": c.remedy})
+    return items
+
+
 async def _run_preflight() -> None:
     """Run the first-run environment checks and say what is wrong.
 
@@ -2087,6 +2136,8 @@ async def _run_preflight() -> None:
     except Exception:
         log.warning("preflight checks could not run", exc_info=True)
         return
+    global _last_checks
+    _last_checks = list(checks)
 
     for c in checks:
         if c.ok:
@@ -2419,7 +2470,7 @@ async def lifespan(application: FastAPI):
 # tool, so it lives behind a debugging flag.
 _DEBUG_DOCS = os.getenv("JARVIS_DEBUG_DOCS", "").lower() in ("1", "true", "yes")
 
-app = FastAPI(title="Auvren Server", version="0.1.0", lifespan=lifespan,
+app = FastAPI(title="Auvren Server", version=__version__, lifespan=lifespan,
               docs_url="/docs" if _DEBUG_DOCS else None,
               redoc_url="/redoc" if _DEBUG_DOCS else None,
               openapi_url="/openapi.json" if _DEBUG_DOCS else None)
@@ -2443,7 +2494,7 @@ app.add_middleware(web_auth.OriginGuard)
 
 @app.get("/api/health")
 async def health():
-    return {"status": "online", "name": "Auvren", "version": "0.1.0"}
+    return {"status": "online", "name": "Auvren", "version": __version__}
 
 
 @app.post("/api/tts-test")
@@ -7990,13 +8041,24 @@ async def api_test_fish(body: KeyTest):
         return {"valid": False, "error": str(e)[:200]}
 
 @app.get("/api/settings/status")
-async def api_settings_status():
+async def api_settings_status(refresh: bool = False):
     import shutil as _shutil
     _, env_dict = _read_env()
     claude_installed = _shutil.which("claude") is not None
+    if refresh:
+        # Re-checked on request (the panel's "Check again"), so a fix made
+        # while Auvren runs — Ollama started, a model pulled — shows at once.
+        global _last_checks
+        try:
+            _last_checks = list(await preflight.run_checks())
+        except Exception:
+            log.warning("preflight checks could not run", exc_info=True)
     return {
         "claude_code_installed": claude_installed,
-        "server_port": 8340,
+        "server_port": web_auth.api_port(),
+        # What still needs setting up, with how to fix each. Empty until the
+        # startup checks have run (a few seconds after launch).
+        "setup": _setup_items(_last_checks),
         "uptime_seconds": int(time.time() - _session_start),
         # Whether the selected voice can speak — what first-run setup keys on,
         # so a Piper install is not sent to a Fish key form it does not need.
@@ -8037,6 +8099,23 @@ async def api_save_preferences(body: PreferencesUpdate):
 # ---------------------------------------------------------------------------
 # Control endpoints (restart)
 # ---------------------------------------------------------------------------
+
+@app.post("/api/quit")
+async def api_quit():
+    """Shut Auvren down cleanly — what the tray's Quit does. The installer
+    asks for this (`auvren-cli --quit`) before it replaces the files of a
+    running copy: without it an upgrade left the old Auvren running, and the
+    installer's own "Start Auvren now" then found it on the port and only
+    opened a window on the old version. Gated like every POST (web_auth):
+    Auvren's own page, or the tool token."""
+    log.info("quit requested")
+
+    async def _quit_soon():
+        await asyncio.sleep(0.3)          # let this response go out first
+        signal.raise_signal(signal.SIGINT)
+    _spawn(_quit_soon())
+    return {"status": "quitting"}
+
 
 @app.post("/api/restart")
 async def api_restart():
@@ -8146,7 +8225,7 @@ if __name__ == "__main__":
     ws_proto = "wss" if use_ssl else "ws"
 
     print()
-    print("  Auvren Server v0.1.0")
+    print(f"  Auvren Server v{__version__}")
     print(f"  WebSocket: {ws_proto}://{args.host}:{args.port}/ws/voice")
     print(f"  REST API:  {proto}://{args.host}:{args.port}/api/")
     print(f"  Dashboard: {proto}://{args.host}:{args.port}/dashboard")

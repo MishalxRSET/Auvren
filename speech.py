@@ -397,11 +397,16 @@ class SpeechScheduler:
                  batch_settle: float = 2.0, ack_timeout: float = 45.0,
                  transport_ready: Optional[Callable[[], bool]] = None,
                  bridges: tuple = BRIDGES, cancel_words: tuple = CANCEL_WORDS,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 first_chunk_max: int = 160):
         """`clock` drives scheduling decisions only; `wait_for` and
         `open_cancel_window` sleep in real time. `transport_ready` says whether
         anyone can hear us — proactive (unread/batched) speech waits for it."""
         self._clock = clock
+        # How long a first sentence may grow before it is cut at a comma so
+        # speaking can start (see SentenceSplitter). Each cut is one more
+        # synthesis call: cheap for a local voice, a round trip for a hosted one.
+        self.first_chunk_max = first_chunk_max
         self.ack_timeout = ack_timeout             # a chunk unacked this long = the client is gone
         self._transport_ready = transport_ready or (lambda: True)
         self._synth = synthesize
@@ -496,7 +501,8 @@ class SpeechScheduler:
     # ── inputs ─────────────────────────────────────────────────────────
     def _new(self, priority: Priority, kind: str, immediate: bool) -> Utterance:
         u = Utterance(id=self._next_id, priority=priority, kind=kind,
-                      created=self._clock(), immediate=immediate)
+                      created=self._clock(), immediate=immediate,
+                      splitter=SentenceSplitter(first_chunk_max=self.first_chunk_max))
         self._next_id += 1
         self.utterances[u.id] = u
         self._evict_history()
