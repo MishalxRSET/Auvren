@@ -69,6 +69,9 @@ def env(monkeypatch, tmp_path):
     importlib.reload(run_store)
     import server
     importlib.reload(server)
+    async def no_checks(**_):
+        return []
+    monkeypatch.setattr(server.preflight, "run_checks", no_checks)
     run_store.init_db()
     with TestClient(server.app) as c:
         yield c, server
